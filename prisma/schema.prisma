@@ -1,0 +1,233 @@
+// Prisma Schema for AI Workflow Builder
+// 5 main tables: workflows, forms, executions, handlers, audit_logs
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// User & Authentication
+// ============================================
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String
+  name      String
+  role      UserRole @default(CUSTOMER)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  workflows  Workflow[]
+  executions Execution[]
+  auditLogs  AuditLog[]
+
+  @@map("users")
+}
+
+enum UserRole {
+  ADMIN
+  AGENT
+  CUSTOMER
+}
+
+// ============================================
+// Workflow Definition (LogicJson storage)
+// ============================================
+
+model Workflow {
+  id          String         @id @default(uuid())
+  name        String
+  description String?
+  version     String         @default("1.0")
+  type        WorkflowType   @default(SEQUENTIAL)
+  status      WorkflowStatus @default(DRAFT)
+  logicJson   Json           // Full LogicJson structure
+  createdBy   String
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  // Relations
+  user       User        @relation(fields: [createdBy], references: [id])
+  forms      Form[]
+  executions Execution[]
+
+  @@index([createdBy])
+  @@index([status])
+  @@map("workflows")
+}
+
+enum WorkflowType {
+  SEQUENTIAL
+  PARALLEL
+  CONDITIONAL
+}
+
+enum WorkflowStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+  DEPRECATED
+}
+
+// ============================================
+// Form Schema Storage
+// ============================================
+
+model Form {
+  id          String   @id @default(uuid())
+  workflowId  String
+  stepId      String   // Reference to workflow step
+  name        String
+  description String?
+  schema      Json     // FormSchema structure
+  targetRole  UserRole @default(CUSTOMER)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  workflow    Workflow          @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  submissions FormSubmission[]
+
+  @@unique([workflowId, stepId])
+  @@index([workflowId])
+  @@map("forms")
+}
+
+// ============================================
+// Execution Context Storage
+// ============================================
+
+model Execution {
+  id              String          @id @default(uuid())
+  workflowId      String
+  userId          String
+  status          ExecutionStatus @default(PENDING)
+  currentStepId   String?
+  context         Json            // ExecutionContext with all data
+  startedAt       DateTime        @default(now())
+  completedAt     DateTime?
+  error           String?
+
+  // Relations
+  workflow        Workflow          @relation(fields: [workflowId], references: [id])
+  user            User              @relation(fields: [userId], references: [id])
+  stepResults     StepResult[]
+  formSubmissions FormSubmission[]
+
+  @@index([workflowId])
+  @@index([userId])
+  @@index([status])
+  @@map("executions")
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  WAITING_INPUT
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+model StepResult {
+  id          String   @id @default(uuid())
+  executionId String
+  stepId      String
+  status      String
+  input       Json?
+  output      Json?
+  error       String?
+  duration    Int?     // milliseconds
+  createdAt   DateTime @default(now())
+
+  // Relations
+  execution Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+
+  @@index([executionId])
+  @@map("step_results")
+}
+
+model FormSubmission {
+  id          String   @id @default(uuid())
+  executionId String
+  formId      String
+  data        Json     // Submitted form data
+  validated   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  // Relations
+  execution Execution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  form      Form      @relation(fields: [formId], references: [id])
+
+  @@index([executionId])
+  @@map("form_submissions")
+}
+
+// ============================================
+// Handler Registry
+// ============================================
+
+model Handler {
+  id          String        @id @default(uuid())
+  name        String        @unique // e.g., "EmailService.validate"
+  service     String        // e.g., "EmailService"
+  method      String        // e.g., "validate"
+  description String?
+  inputSchema Json?         // Expected input structure
+  outputSchema Json?        // Expected output structure
+  timeout     Int           @default(2000) // milliseconds
+  retryCount  Int           @default(3)
+  status      HandlerStatus @default(ACTIVE)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@map("handlers")
+}
+
+enum HandlerStatus {
+  ACTIVE
+  DEPRECATED
+  DISABLED
+}
+
+// ============================================
+// Audit Log
+// ============================================
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String?
+  userRole  UserRole?
+  agent     AgentType
+  operation String   // generate, validate, execute, etc.
+  resource  String   // workflow, form, execution
+  resourceId String?
+  input     Json?
+  output    Json?
+  status    String   // success, error
+  duration  Int?     // milliseconds
+  error     String?
+  timestamp DateTime @default(now())
+
+  // Relations
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([agent])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
+
+enum AgentType {
+  WORKFLOW_AGENT
+  FORM_AGENT
+  EXECUTION_AGENT
+  SYSTEM
+}

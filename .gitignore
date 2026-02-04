@@ -1,0 +1,31 @@
+# Environment variables
+.env
+.env.*
+
+# Generated Prisma Client
+# The generated Prisma Client can be large and platform-specific.
+# It's generally recommended to regenerate it on each environment.
+# If you use a custom output path for your Prisma Client, adjust this accordingly.
+# For example, if you use `output = "./src/generated/prisma"` in your schema.prisma:
+# src/generated/prisma/
+# Or if you use the default output path (node_modules/.prisma/client):
+node_modules/.prisma/client/
+
+# Prisma Migrations (optional)
+# If you manage migrations manually and don't want them in version control,
+# you can ignore the migrations directory. However, it's often useful
+# to keep migrations in version control for team collaboration and history.
+# prisma/migrations/
+
+# Other common ignores
+node_modules/
+dist/
+build/
+coverage/
+*.log
+.DS_Store
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+uploads/documents/*
+package-lock.json
