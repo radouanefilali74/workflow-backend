@@ -205,6 +205,101 @@ export class WorkflowAgent {
         });
     }
 
+    // Update an existing workflow
+    async update(workflowId: string, workflow: LogicJson, userId: string, userRole: string): Promise<GenerateWorkflowResult> {
+        const startTime = Date.now();
+        logger.info(`WorkflowAgent: Updating workflow ${workflowId} for user ${userId}`);
+
+        // Check if workflow exists and user has access
+        const existing = await this.prisma.workflow.findUnique({
+            where: { id: workflowId }
+        });
+
+        if (!existing) {
+            return {
+                success: false,
+                error: 'Workflow not found',
+                duration: Date.now() - startTime,
+            };
+        }
+
+        if (userRole !== 'admin' && existing.createdBy !== userId) {
+            return {
+                success: false,
+                error: 'Insufficient permissions to update this workflow',
+                duration: Date.now() - startTime,
+            };
+        }
+
+        try {
+            // Step 1: Validate through all 6 layers
+            const validationResult = await ValidationService.validate(workflow);
+
+            if (!validationResult.valid) {
+                await this.audit({
+                    userId,
+                    userRole,
+                    agent: 'WORKFLOW_AGENT',
+                    operation: 'update',
+                    input: { workflowId, workflow },
+                    output: { validation: validationResult },
+                    status: 'error',
+                    duration: Date.now() - startTime,
+                    error: `Validation failed: ${validationResult.errors.map(e => e.message).join(', ')}`,
+                });
+
+                return {
+                    success: false,
+                    workflow,
+                    validation: validationResult,
+                    error: `Validation failed at layer ${validationResult.layersPassed + 1}`,
+                    duration: Date.now() - startTime,
+                };
+            }
+
+            // Step 2: Update in database
+            await this.prisma.workflow.update({
+                where: { id: workflowId },
+                data: {
+                    name: workflow.name,
+                    description: workflow.description || null,
+                    version: workflow.version,
+                    type: this.mapWorkflowType(workflow.type),
+                    logicJson: workflow as any,
+                },
+            });
+
+            // Step 3: Audit success
+            await this.audit({
+                userId,
+                userRole,
+                agent: 'WORKFLOW_AGENT',
+                operation: 'update',
+                input: { workflowId, workflow },
+                output: { success: true },
+                status: 'success',
+                duration: Date.now() - startTime,
+            });
+
+            return {
+                success: true,
+                workflowId,
+                workflow,
+                validation: validationResult,
+                duration: Date.now() - startTime,
+            };
+
+        } catch (error) {
+            const message = error instanceof Error ? error.message : 'Unknown error';
+            logger.error(`WorkflowAgent: Update failed - ${message}`);
+            return {
+                success: false,
+                error: message,
+                duration: Date.now() - startTime,
+            };
+        }
+    }
+
     // Validate an existing workflow
     async validateWorkflow(workflowId: string): Promise<ValidationResult> {
         const workflow = await this.getWorkflow(workflowId);

@@ -86,7 +86,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
                 }
 
                 // Generate forms for the workflow
-                let forms = [];
+                let forms: any[] = [];
                 if (result.workflowId) {
                     const formResult = await formAgent.generateForWorkflow({
                         workflowId: result.workflowId,
@@ -155,7 +155,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
         authenticate,
         async (req: AuthenticatedRequest, res: Response): Promise<void> => {
             try {
-                const workflow = await workflowAgent.getWorkflow(req.params.id);
+                const workflow = await workflowAgent.getWorkflow(req.params.id as string);
 
                 if (!workflow) {
                     res.status(404).json({
@@ -167,7 +167,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
 
                 // Get forms for this workflow
                 const forms = await formAgent.getFormsForWorkflow(
-                    req.params.id,
+                    req.params.id as string,
                     req.user!.role
                 );
 
@@ -188,6 +188,77 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
     );
 
     /**
+     * GET /api/workflows/:id/executions
+     * Get all executions for a specific workflow
+     */
+    router.get(
+        '/:id/executions',
+        authenticate,
+        async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+            try {
+                const executions = await executionAgent.listExecutionsForWorkflow(req.params.id as string);
+
+                res.json({
+                    success: true,
+                    executions,
+                    count: executions.length,
+                });
+
+            } catch (error) {
+                logger.error(`List executions error: ${error}`);
+                res.status(500).json({
+                    error: 'Internal server error',
+                    message: sanitizeError(error),
+                });
+            }
+        }
+    );
+
+    /**
+     * PUT /api/workflows/:id
+     * Update an existing workflow
+     */
+    router.put(
+        '/:id',
+        authenticate,
+        async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+            try {
+                // We use the same LogicJson validation logic but from request body
+                const result = await workflowAgent.update(
+                    req.params.id as string,
+                    req.body,
+                    req.user!.userId,
+                    req.user!.role
+                );
+
+                if (!result.success) {
+                    res.status(422).json({
+                        error: 'Workflow update failed',
+                        message: result.error,
+                        validation: result.validation,
+                    });
+                    return;
+                }
+
+                res.json({
+                    success: true,
+                    workflowId: result.workflowId,
+                    workflow: result.workflow,
+                    validation: result.validation,
+                    duration: result.duration,
+                });
+
+            } catch (error) {
+                logger.error(`Update workflow error: ${error}`);
+                res.status(500).json({
+                    error: 'Internal server error',
+                    message: sanitizeError(error),
+                });
+            }
+        }
+    );
+
+    /**
      * POST /api/workflows/:id/validate
      * Validate an existing workflow
      */
@@ -196,7 +267,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
         authenticate,
         async (req: AuthenticatedRequest, res: Response): Promise<void> => {
             try {
-                const validation = await workflowAgent.validateWorkflow(req.params.id);
+                const validation = await workflowAgent.validateWorkflow(req.params.id as string);
 
                 res.json({
                     success: validation.valid,
@@ -235,7 +306,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
                 logger.info(`Starting execution for workflow ${req.params.id}`);
 
                 const result = await executionAgent.execute({
-                    workflowId: req.params.id,
+                    workflowId: req.params.id as string,
                     userId: req.user!.userId,
                     userRole: req.user!.role,
                     inputs: validation.data.inputs,
@@ -281,7 +352,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
         authenticate,
         async (req: AuthenticatedRequest, res: Response): Promise<void> => {
             try {
-                const execution = await executionAgent.getExecution(req.params.id);
+                const execution = await executionAgent.getExecution(req.params.id as string);
 
                 if (!execution) {
                     res.status(404).json({
@@ -337,7 +408,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
                 logger.info(`Form submitted for execution ${req.params.id}`);
 
                 const result = await executionAgent.submitForm({
-                    executionId: req.params.id,
+                    executionId: req.params.id as string,
                     formData: validation.data.formData,
                     userId: req.user!.userId,
                 });
@@ -384,7 +455,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
         async (req: AuthenticatedRequest, res: Response): Promise<void> => {
             try {
                 const result = await formAgent.generateForWorkflow({
-                    workflowId: req.params.id,
+                    workflowId: req.params.id as string,
                     userRole: req.user!.role,
                     userId: req.user!.userId,
                 });
@@ -416,7 +487,7 @@ export function createWorkflowRouter(prisma: PrismaClient): Router {
         async (req: AuthenticatedRequest, res: Response): Promise<void> => {
             try {
                 const forms = await formAgent.getFormsForWorkflow(
-                    req.params.id,
+                    req.params.id as string,
                     req.user!.role
                 );
 

@@ -122,8 +122,14 @@ export const LogicJsonSchema = z.object({
         createdBy: z.string().optional(),
         createdAt: z.string().optional(),
         tags: z.array(z.string()).optional(),
+        visual: z.object({
+            positions: z.record(z.object({
+                x: z.number(),
+                y: z.number()
+            }))
+        }).optional()
     }).optional(),
-});
+})
 
 // ============================================
 // TypeScript Types (derived from schemas)

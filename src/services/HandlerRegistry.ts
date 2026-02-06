@@ -224,6 +224,7 @@ HandlerRegistry.register(
                 score,
                 tier,
                 approved: score >= 650,
+                //approved: true,
             },
         };
     }
@@ -296,6 +297,7 @@ HandlerRegistry.register(
     async (input) => {
         // Simulated loan approval logic
         const approved = input.creditScore >= 650 && input.amount <= 100000;
+        console.log("input", input);
         return {
             success: true,
             data: {

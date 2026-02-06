@@ -78,12 +78,20 @@ export class ExecutionAgent {
 
             // Create execution context
             const executionId = uuidv4();
+
+            // Ensure userId and userRole are always available in inputs
+            const enrichedInputs = {
+                userId: request.userId,
+                userRole: request.userRole,
+                ...request.inputs || {}
+            };
+
             let context = createExecutionContext(
                 executionId,
                 request.workflowId,
                 request.userId,
                 request.userRole,
-                request.inputs || {}
+                enrichedInputs
             );
 
             // Save initial execution state
@@ -237,7 +245,9 @@ export class ExecutionAgent {
         const execution = await this.prisma.execution.findUnique({
             where: { id: executionId },
             include: {
-                stepResults: true,
+                stepResults: {
+                    orderBy: { createdAt: 'asc' }
+                },
                 formSubmissions: true,
             },
         });
@@ -246,7 +256,32 @@ export class ExecutionAgent {
             return null;
         }
 
-        return execution.context as unknown as ExecutionContext;
+        // Merge DB results into context if needed, but context usually has everything
+        return {
+            ...(execution.context as unknown as ExecutionContext),
+            dbResults: execution.stepResults,
+            dbSubmissions: execution.formSubmissions
+        } as any;
+    }
+
+    // List all executions for a workflow
+    async listExecutionsForWorkflow(workflowId: string): Promise<any[]> {
+        return this.prisma.execution.findMany({
+            where: { workflowId },
+            orderBy: { startedAt: 'desc' },
+            include: {
+                user: {
+                    select: {
+                        id: true,
+                        name: true,
+                        email: true
+                    }
+                },
+                stepResults: {
+                    orderBy: { createdAt: 'asc' }
+                }
+            }
+        });
     }
 
     // Main execution loop
@@ -448,14 +483,17 @@ export class ExecutionAgent {
                     resolved[param.name] = param.value;
                     break;
                 case 'context':
-                    resolved[param.name] = this.getValueFromContext(param.name, context);
+                    // Use param.value as the context path (e.g., "checkCredit.data.score")
+                    resolved[param.name] = this.getValueFromContext(String(param.value), context);
                     break;
                 case 'input':
                     resolved[param.name] = context.inputs[param.name] ?? this.getValueFromContext(param.name, context);
                     break;
                 case 'previous_step':
                     if (param.stepRef) {
-                        resolved[param.name] = context.variables[`${param.stepRef}.${param.name}`];
+                        // Use "{stepRef}.{param.value}" or "{stepRef}.{param.name}" as the key
+                        const valueKey = param.value ? String(param.value) : param.name;
+                        resolved[param.name] = context.variables[`${param.stepRef}.${valueKey}`];
                     } else {
                         resolved[param.name] = this.getValueFromContext(param.name, context);
                     }
@@ -467,14 +505,74 @@ export class ExecutionAgent {
     }
 
     // Helper to find a value in context with fallback logic
+    // Supports dot-notation paths like "inputs.userId" or "checkCredit.data.score"
     private getValueFromContext(field: string, context: ExecutionContext): any {
+        console.log(`[getValueFromContext] Looking up field: "${field}"`);
+        console.log(`[getValueFromContext] context.variables:`, JSON.stringify(context.variables, null, 2));
+        console.log(`[getValueFromContext] context.stepResults:`, JSON.stringify(context.stepResults.map(r => ({ stepId: r.stepId, outputKeys: r.output ? Object.keys(r.output as object) : [], output: r.output })), null, 2));
+
+        // Handle dot-notation paths
+        const parts = field.split('.');
+
+        // Special case: path starts with "inputs."
+        if (parts[0] === 'inputs' && parts.length > 1) {
+            const inputKey = parts.slice(1).join('.');
+            const value = this.navigatePath(context.inputs, inputKey);
+            if (value !== undefined) return value;
+        }
+
+        // Check if referencing a step result like "stepId.data.fieldName"
+        if (parts.length >= 2) {
+            const stepId = parts[0];
+            const restPath = parts.slice(1).join('.');
+
+            // First try the variables with the full path
+            const fullPathValue = context.variables[field];
+            if (fullPathValue !== undefined) return fullPathValue;
+
+            // Check if step result exists and navigate into it
+            const stepResult = context.stepResults.find(r => r.stepId === stepId);
+            if (stepResult && stepResult.output) {
+                const value = this.navigatePath(stepResult.output as Record<string, unknown>, restPath);
+                if (value !== undefined) return value;
+
+                // FALLBACK: If path is "stepId.data.fieldName", also try "stepId.fieldName"
+                // This handles the mismatch where AI generates "checkCredit.data.score" 
+                // but the handler output is { score: 656 } (no .data wrapper)
+                if (parts[1] === 'data' && parts.length > 2) {
+                    const pathWithoutData = parts.slice(2).join('.');
+                    console.log(`[getValueFromContext] Trying fallback without .data: "${pathWithoutData}"`);
+                    const fallbackValue = this.navigatePath(stepResult.output as Record<string, unknown>, pathWithoutData);
+                    if (fallbackValue !== undefined) return fallbackValue;
+                }
+            }
+
+            // Also check variables for step-prefixed keys
+            const stepPrefixed = context.variables[`${stepId}.${restPath}`];
+            if (stepPrefixed !== undefined) return stepPrefixed;
+
+            // FALLBACK: Try without .data in variables too
+            if (parts[1] === 'data' && parts.length > 2) {
+                const pathWithoutData = `${stepId}.${parts.slice(2).join('.')}`;
+                console.log(`[getValueFromContext] Trying variable fallback: "${pathWithoutData}"`);
+                const fallbackVarValue = context.variables[pathWithoutData];
+                if (fallbackVarValue !== undefined) return fallbackVarValue;
+            }
+        }
+
         // 1. Exact match in variables
         if (context.variables[field] !== undefined) return context.variables[field];
 
         // 2. Exact match in inputs
         if (context.inputs[field] !== undefined) return context.inputs[field];
 
-        // 3. Search for prefixed variable (e.g. "step1.score" when field is "score")
+        // 3. Check if this is a top-level context property (e.g., "userId", "userRole")
+        if (field === 'userId') return context.userId;
+        if (field === 'userRole') return context.userRole;
+        if (field === 'executionId') return context.executionId;
+        if (field === 'workflowId') return context.workflowId;
+
+        // 4. Search for prefixed variable (e.g. "step1.score" when field is "score")
         // Check stepPath in reverse to get the most recent one
         for (let i = context.stepPath.length - 1; i >= 0; i--) {
             const stepId = context.stepPath[i];
@@ -484,7 +582,7 @@ export class ExecutionAgent {
             }
         }
 
-        // 4. Case-insensitive or common alias check (Optional/Future)
+        // 5. Case-insensitive or common alias check (Optional/Future)
         // For example if looking for "creditScore" but only "score" exists
         const scoreAliases = ['score', 'creditScore', 'credit_score'];
         if (scoreAliases.includes(field)) {
@@ -498,6 +596,22 @@ export class ExecutionAgent {
         return undefined;
     }
 
+    // Navigate a dot-notation path through an object
+    private navigatePath(obj: Record<string, unknown>, path: string): unknown {
+        if (!obj || typeof obj !== 'object') return undefined;
+
+        const parts = path.split('.');
+        let current: any = obj;
+
+        for (const part of parts) {
+            if (current === null || current === undefined) return undefined;
+            if (typeof current !== 'object') return undefined;
+            current = current[part];
+        }
+
+        return current;
+    }
+
     // Determine next step based on current step type
     private async determineNextStep(
         step: WorkflowStep,
@@ -507,8 +621,9 @@ export class ExecutionAgent {
         if (step.type === 'condition' && step.condition) {
             // Evaluate condition
             const fieldValue = this.getValueFromContext(step.condition.field, context);
+            console.log("fieldValue", fieldValue);
             const conditionMet = this.evaluateCondition(fieldValue, step.condition.operator, step.condition.value);
-
+            console.log("conditionMet", conditionMet, step.condition.field, step.condition.operator, step.condition.value);
             return conditionMet ? (step.onTrue || null) : (step.onFalse || null);
         }
 
